@@ -12,11 +12,14 @@ import (
 
 // Config 是网关的全部可调参数。
 type Config struct {
-	Listen    string        `yaml:"listen"`
-	Auth      AuthConfig    `yaml:"auth"`
-	RateLimit RateConfig    `yaml:"rate_limit"`
-	Routes    []RouteConfig `yaml:"routes"`
-	Log       LogConfig     `yaml:"log"`
+	Listen string `yaml:"listen"`
+	// TrustProxy 表示网关前面挂了可信反代，可采信 X-Forwarded-For。
+	// 默认 false：该头客户端可伪造，采信它等于让限流失效。
+	TrustProxy bool          `yaml:"trust_proxy"`
+	Auth       AuthConfig    `yaml:"auth"`
+	RateLimit  RateConfig    `yaml:"rate_limit"`
+	Routes     []RouteConfig `yaml:"routes"`
+	Log        LogConfig     `yaml:"log"`
 }
 
 type AuthConfig struct {
