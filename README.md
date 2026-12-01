@@ -53,6 +53,13 @@ trust_proxy: true   # 默认为 false
 
 打开后取 `X-Forwarded-For` 里第一个合法 IP（跳过空白与非 IP 的脏值），畸形时回退到 TCP 对端。
 
+### 路由匹配
+
+按前缀最长匹配，且**前缀必须落在路径段边界上**：`prefix: /api` 命中 `/api`、`/api/`、`/api/x`，
+但不命中 `/apiary`、`/api-v2/x`。以前直接 `strings.HasPrefix`，这类请求会被静默转发到另一个
+后端，日志和指标还挂着 `/api` 标签，事后很难看出转发错了。以 `/` 结尾的 prefix（如 `/public/`）
+沿用纯前缀语义，`/` 本身匹配一切，可当兜底路由。回归用例：`go test ./internal/route/`。
+
 ### 熔断
 
 按路由独立的三态熔断器：
@@ -158,7 +165,7 @@ curl localhost:9000/review/api/reviews          # 无 token 返回 401
 
 ## 已知限制
 
-- 只有前缀匹配，不支持正则路由与路径参数
+- 只有前缀匹配（以路径段为边界），不支持正则路由与路径参数
 - 限流维度只有客户端 IP，没有按用户或 API Key
 - 熔断是进程内的，多实例部署时各算各的（生产环境通常接入 Sentinel 或做集中式统计）
 - 没有 TLS 终止，需要前置 Nginx

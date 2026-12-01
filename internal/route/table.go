@@ -7,18 +7,35 @@ import (
 	"github.com/Cixuy/go-gateway/internal/config"
 )
 
-// Match 按前缀最长匹配，返回命中的路由。
+// Match 按路径段前缀匹配，返回命中的路由。
+// 只做 strings.HasPrefix 的话 "/api" 会把 "/apiary"、"/api-v2" 一并吃掉：
+// 明明没配这条路由的请求被转发到别的服务，日志里还挂着 /api 的标签，排查时很难看出来。
+// 边界要求 prefix 后面是路径结束或 "/"。
 func Match(routes []config.RouteConfig, path string) *config.RouteConfig {
 	var best *config.RouteConfig
 	for i := range routes {
 		r := &routes[i]
-		if strings.HasPrefix(path, r.Prefix) {
-			if best == nil || len(r.Prefix) > len(best.Prefix) {
-				best = r
-			}
+		// "/" 是兜底前缀，匹配一切
+		if r.Prefix != "/" && !hasSegmentPrefix(path, r.Prefix) {
+			continue
+		}
+		if best == nil || len(r.Prefix) > len(best.Prefix) {
+			best = r
 		}
 	}
 	return best
+}
+
+// hasSegmentPrefix 判断 path 是否落在 prefix 这个路径段下。
+// 末尾带 "/" 的 prefix（如 "/public/"）沿用原有的纯前缀语义。
+func hasSegmentPrefix(path, prefix string) bool {
+	if !strings.HasPrefix(path, prefix) {
+		return false
+	}
+	if strings.HasSuffix(prefix, "/") || len(path) == len(prefix) {
+		return true
+	}
+	return path[len(prefix)] == '/'
 }
 
 // PickBackend 按权重挑一个后端。权重相同的多个实例即轮询的近似实现。
