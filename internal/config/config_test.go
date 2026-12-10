@@ -3,7 +3,9 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // 回归用例：默认值必须落到切片元素上。
@@ -74,5 +76,52 @@ routes:
 	}
 	if r.Backends[0].Weight != 7 {
 		t.Errorf("显式 weight 被覆盖: 得到 %d，期望 7", r.Backends[0].Weight)
+	}
+}
+
+// 回归用例：同一份坏配置只应报一次警。
+// 以前热加载失败不更新 modTime，于是每个 tick 都判"文件又变了"，
+// 一条写错的配置每 2 秒刷一行日志，把真正的日志淹掉。
+func TestWatchReportsBadConfigOnce(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gw.yaml")
+	good := `listen: ":9000"
+routes:
+  - prefix: "/ok"
+    backends:
+      - url: "http://127.0.0.1:1"
+`
+	if err := os.WriteFile(path, []byte(good), 0o600); err != nil {
+		t.Fatalf("写临时配置失败: %v", err)
+	}
+	m, err := NewManager(path)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	// 启动后有人把配置改坏了（routes 为空，校验必失败）。
+	// 显式写死一个"将来"的 mtime：否则两次写可能落在同一毫秒，
+	// 文件系统时间戳分辨率会让这个用例时通时不通。
+	badAt := time.Now().Add(time.Hour)
+	if err := os.WriteFile(path, []byte("listen: \":9000\"\nroutes: []\n"), 0o600); err != nil {
+		t.Fatalf("改坏配置失败: %v", err)
+	}
+	if err := os.Chtimes(path, badAt, badAt); err != nil {
+		t.Fatalf("改时间戳失败: %v", err)
+	}
+
+	var reloads atomic.Int32
+	m.Watch(10*time.Millisecond, func(*Config) { reloads.Add(1) })
+	time.Sleep(300 * time.Millisecond) // 约 30 个 tick
+
+	if got := m.Get().Routes[0].Prefix; got != "/ok" {
+		t.Errorf("坏配置不应顶掉旧配置: 得到 %q", got)
+	}
+	if got := reloads.Load(); got != 0 {
+		t.Errorf("坏配置不应触发 onReload: 得到 %d", got)
+	}
+	// 关键断言：告警次数。改前每 tick 都判"文件又变了"，30 个 tick 就是 30 行告警。
+	// 用这个才能抓到"刷屏"，光看配置有没有被覆盖是抓不到的。
+	if n := m.WarnCount(); n != 1 {
+		t.Errorf("同一份坏配置应只报 1 次警: 得到 %d 次", n)
 	}
 }

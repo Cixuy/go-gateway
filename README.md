@@ -92,6 +92,10 @@ JWT 校验只接受 HMAC 系列算法，显式拒绝 `alg=none`——这是最�
 重建等于清空余额，所以改完配置立刻按新值放行，不用等桶慢慢攒够令牌。
 回归用例：`go test ./internal/middleware/ -run TestRateLimiterUpdate`。
 
+同一份坏配置只报一次警：热加载失败时也会记下它的 mtime，否则每个 tick 都判"文件又变了"，
+一条写错的配置会每 2 秒刷一行「重新加载失败」把真日志淹掉（实测改前 7 秒 4 条，改后 1 条）。
+回归用例：`go test ./internal/config/ -run TestWatchReportsBadConfigOnce`。
+
 ### 可观测
 
 | 指标 | 类型 | 说明 |

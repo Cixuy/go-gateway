@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -122,6 +123,9 @@ type Manager struct {
 	mu      sync.RWMutex
 	cfg     *Config
 	modTime time.Time
+	// warnCount 累计"配置重新加载失败"的告警次数。热加载失败保留旧配置，
+	// 运维需要知道这份旧配置是什么时候开始变旧的；计数器也便于写回归用例。
+	warnCount atomic.Int64
 }
 
 func NewManager(path string) (*Manager, error) {
@@ -136,6 +140,9 @@ func NewManager(path string) (*Manager, error) {
 	}
 	return m, nil
 }
+
+// WarnCount 返回热加载失败的累计告警次数。
+func (m *Manager) WarnCount() int64 { return m.warnCount.Load() }
 
 func (m *Manager) Get() *Config {
 	m.mu.RLock()
@@ -161,7 +168,19 @@ func (m *Manager) Watch(interval time.Duration, onReload func(*Config)) {
 			}
 			cfg, err := Load(m.path)
 			if err != nil {
+				// 同一份坏配置只报一次：记下它的 mtime，否则每个 tick 都判"又变了"，
+				// 一条配置写错就每 2 秒刷一行，把真正的日志淹掉。
+				m.mu.Lock()
+				repeated := !info.ModTime().After(m.modTime)
+				m.mu.Unlock()
+				if repeated {
+					continue
+				}
+				m.warnCount.Add(1)
 				fmt.Printf("[config] 重新加载失败，继续使用旧配置: %v\n", err)
+				m.mu.Lock()
+				m.modTime = info.ModTime()
+				m.mu.Unlock()
 				continue
 			}
 			m.mu.Lock()
