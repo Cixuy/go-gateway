@@ -72,6 +72,12 @@ trust_proxy: true   # 默认为 false
 
 半开只放一个请求，是为了避免后端刚恢复就被积压流量打垮。
 
+探测请求也可能自己挂住（后端 hang、连接不返回）：那种情况 `Success/Failure` 都不会被调到，
+老实现会永久卡在半开——既不是 open（`breakersOpen` 数不到），也不是 closed，只能重启进程。
+现在从进入半开起算超过 2 个 `open_seconds` 还没结果就再放一个探测。
+回归用例 `go test ./internal/middleware/ -run Breaker`：去掉这条兜底会 FAIL 在
+「探测挂死后应当再放一个」。
+
 失败判定看响应状态码：5xx 计失败，其余计成功。
 
 路由里不写 `breaker` 时按 5 次失败 / 10 秒窗口兜底，不写 `weight` 时按 1 兜底（写进切片元素，

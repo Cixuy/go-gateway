@@ -22,6 +22,8 @@ type Breaker struct {
 	failures  int
 	openUntil time.Time
 
+	halfOpenSince time.Time // 进入半开的时刻，用于给"探测请求挂死"兜底
+
 	threshold int
 	openFor   time.Duration
 }
@@ -37,11 +39,18 @@ func (b *Breaker) Allow() bool {
 	case stateOpen:
 		if time.Now().After(b.openUntil) {
 			b.state = stateHalfOpen
+			b.halfOpenSince = time.Now()
 			return true
 		}
 		return false
 	case stateHalfOpen:
-		// 半开状态只放一个请求，其余继续拒绝
+		// 半开状态只放一个请求，其余继续拒绝。
+		// 探测请求如果一直不返回（后端 hang 住），这里就永远放不出第二个探测，
+		// 熔断会"永久"卡在半开——状态不是 open，healthz 的 breakersOpen 也数不到它。
+		// 用半开起始时刻兜底：超过 2 个 openFor 还没结果就再放一个探测。
+		if b.halfOpenSince.IsZero() || time.Since(b.halfOpenSince) > 2*b.openFor {
+			return true
+		}
 		return false
 	default:
 		return true
@@ -53,6 +62,7 @@ func (b *Breaker) Success() {
 	defer b.mu.Unlock()
 	b.failures = 0
 	b.state = stateClosed
+	b.halfOpenSince = time.Time{}
 }
 
 func (b *Breaker) Failure() {
@@ -62,6 +72,7 @@ func (b *Breaker) Failure() {
 	if b.state == stateHalfOpen || b.failures >= b.threshold {
 		b.state = stateOpen
 		b.openUntil = time.Now().Add(b.openFor)
+		b.halfOpenSince = time.Time{}
 		b.failures = 0
 	}
 }
