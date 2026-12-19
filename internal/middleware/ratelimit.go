@@ -1,7 +1,9 @@
 package middleware
 
 import (
+	"math"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -32,7 +34,8 @@ func NewRateLimiter(rps float64, burst int) *RateLimiter {
 	return rl
 }
 
-func (rl *RateLimiter) get(key string) *rate.Limiter {
+// get 同时返回当前 rps，锁内一起读，避免和 Update 并发时新旧参数混搭
+func (rl *RateLimiter) get(key string) (*rate.Limiter, float64) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	v, ok := rl.visitors[key]
@@ -41,7 +44,23 @@ func (rl *RateLimiter) get(key string) *rate.Limiter {
 		rl.visitors[key] = v
 	}
 	v.lastSeen = time.Now()
-	return v.limiter
+	return v.limiter, rl.rps
+}
+
+// retryAfterSec 按当前 rps 算攒够一个令牌要等几秒：rps=0.5 时写死 1 秒是骗客户端，
+// 1 秒后重试还是 429。向上取整、至少 1 秒；rps 非正时按 1 秒。
+func retryAfterSec(rps float64, lim *rate.Limiter) int {
+	if rps <= 0 || rps >= 1 {
+		return 1
+	}
+	need := 1 - lim.Tokens()
+	if need <= 0 {
+		return 1
+	}
+	if sec := int(math.Ceil(need / rps)); sec > 1 {
+		return sec
+	}
+	return 1
 }
 
 // Update 热加载时换掉限流参数：已有访客的桶也要跟着换。
@@ -75,8 +94,9 @@ func (rl *RateLimiter) cleanupLoop() {
 func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := ClientIP(r)
-		if !rl.get(key).Allow() {
-			w.Header().Set("Retry-After", "1")
+		lim, rps := rl.get(key)
+		if !lim.Allow() {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfterSec(rps, lim)))
 			http.Error(w, `{"error":"too many requests"}`, http.StatusTooManyRequests)
 			return
 		}
